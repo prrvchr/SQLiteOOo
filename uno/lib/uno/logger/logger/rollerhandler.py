@@ -71,13 +71,13 @@ class RollerHandler(BaseHandler,
         path = None
         level = None
         for arg in args:
-            if arg.Name == 'FileURL':
+            if arg.Name == 'FileURL' and arg.Value:
                 path = arg.Value
-            if arg.Name == 'RollerURL':
+            if arg.Name == 'RollerURL' and arg.Value:
                 url = arg.Value
             elif arg.Name == 'Encoding' and arg.Value:
                 self.Encoding = arg.Value
-            elif arg.Name == 'Level' and arg.Value is not None:
+            elif arg.Name == 'Level' and arg.Value:
                 level = arg.Value
             elif arg.Name == 'Formatter' and arg.Value is not None:
                 self.Formatter = arg.Value
