@@ -32,27 +32,33 @@ from com.sun.star.logging.LogLevel import OFF
 from com.sun.star.lang import XServiceInfo
 from com.sun.star.lang import XInitialization
 
+from com.sun.star.util import XChangesListener
+
 from .loghandler import BaseHandler
 
-from ..unotool import createService
-from ..unotool import getResourceLocation
-from ..unotool import getSimpleFile
+from ..logger.helper import getLoggerName
+from ..logger.helper import getLoggerPath
 
-from ..config.configuration import g_folderlog
+from ..unotool.helper import createService
+from ..unotool.helper import getConfiguration
+from ..unotool.helper import getSimpleFile
 
-from ..configuration import g_identifier
+from ..config.configuration import g_sep
 
 from threading import Lock
 
 
 class RollerHandler(BaseHandler,
                     XServiceInfo,
-                    XInitialization):
-    def __init__(self, ctx, *args):
+                    XInitialization,
+                    XChangesListener):
+    def __init__(self, ctx, args=()):
         super().__init__(ctx)
         self._ctx = ctx
         self._url = None
+        self._maxsize = 0
         self._lock = Lock()
+        self._config = None
         self._sf = getSimpleFile(ctx)
         self._out = createService(ctx, 'com.sun.star.io.TextOutputStream')
         self._out.setEncoding(self._encoding)
@@ -61,22 +67,36 @@ class RollerHandler(BaseHandler,
 
     # XInitialization
     def initialize(self, args):
-        if len(args) == 1 and isinstance(args[0], tuple):
-            args = args[0]
         url = None
+        path = None
+        level = None
         for arg in args:
             if arg.Name == 'FileURL':
+                path = arg.Value
+            if arg.Name == 'RollerURL':
                 url = arg.Value
             elif arg.Name == 'Encoding' and arg.Value:
                 self.Encoding = arg.Value
             elif arg.Name == 'Level' and arg.Value is not None:
-                self.Level = arg.Value
+                level = arg.Value
             elif arg.Name == 'Formatter' and arg.Value is not None:
                 self.Formatter = arg.Value
-        if url:
-            path = getResourceLocation(self._ctx, g_identifier, g_folderlog)
-            self._url = url.replace('$(userurl)', path)
+            elif arg.Name == 'MaxSize' and arg.Value is not None:
+                self._maxsize = max(0, int(arg.Value)) * 1024 * 1024
+        if path and url:
+            name = getLoggerName(path)
+            folder, filename = getLoggerPath(self._ctx, url, name)
+            self._url = folder + g_sep + filename
+
+            if not self._sf.exists(folder):
+                self._sf.createFolder(folder)
             self._initLog()
+
+            node = f'/org.openoffice.Office.Logging/Settings/{name}/HandlerSettings'
+            self._config = getConfiguration(self._ctx, node)
+            self._config.addChangesListener(self)
+            if level:
+                self._level = level
 
     # XLogHandler
     @BaseHandler.Encoding.setter  # noqa
@@ -91,6 +111,13 @@ class RollerHandler(BaseHandler,
             return True
         return False
 
+    # XComponent
+    def dispose(self):
+        if self._config:
+            self._config.removeChangesListener(self)
+            self._config = None
+        super().dispose()
+
     # XServiceInfo
     def supportsService(self, service):
         return service in self.getSupportedServiceNames()
@@ -101,12 +128,27 @@ class RollerHandler(BaseHandler,
     def getSupportedServiceNames(self):
         raise NotImplementedError
 
+    # XChangesListener
+    def changesOccurred(self, event):
+        for change in event.Changes:
+            if change.Accessor == 'MaxSize':
+                with self._lock:
+                    self._maxsize = max(0, int(change.Element)) * 1024 * 1024
+            elif change.Accessor == 'Level':
+                self._level = int(change.Element)
+
+    def disposing(self, _event):
+        self._config = None
+
     # Private methods
     def _initLog(self):
         if self._url and not self._sf.exists(self._url):
             self._publishMessage(self._formatter.getHead())
 
     def _publishRecord(self, record):
+        if self._maxsize > 0 and self._sf.exists(self._url):
+            if self._sf.getSize(self._url) >= self._maxsize:
+                self._rotateLog()
         self._initLog()
         self._publishMessage(self._formatter.format(record))
 
@@ -117,3 +159,9 @@ class RollerHandler(BaseHandler,
         self._out.writeString(msg)
         self._out.getOutputStream().flush()
         self._out.getOutputStream().closeOutput()
+
+    def _rotateLog(self):
+        backup = self._url + '.1'
+        if self._sf.exists(backup):
+            self._sf.kill(backup)
+        self._sf.move(self._url, backup)
